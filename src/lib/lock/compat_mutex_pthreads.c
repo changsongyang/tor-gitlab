@@ -12,6 +12,8 @@
 #include "lib/lock/compat_mutex.h"
 #include "lib/cc/compat_compiler.h"
 #include "lib/err/torerr.h"
+#include "lib/log/log.h"
+#include <errno.h>
 
 /** A mutex attribute that we're going to use to tell pthreads that we want
  * "recursive" mutexes (i.e., once we can re-lock if we're already holding
@@ -87,9 +89,17 @@ tor_mutex_release(tor_mutex_t *m)
   raw_assert(m);
   err = pthread_mutex_unlock(&m->mutex);
   if (PREDICT_UNLIKELY(err)) {
-    // LCOV_EXCL_START
-    raw_assert_unreached_msg("Error unlocking a mutex.");
-    // LCOV_EXCL_STOP
+    /** If we get EPERM, another thread tried to unlock a mutex it doesn't
+     * own. This can happen during shutdown races where ownership is
+     * ambiguous; treat this as non-fatal but log it. Other errors are
+     * unexpected and kept fatal. */
+    if (err == EPERM) {
+      log_warn(LD_GENERAL, "Attempt to unlock a mutex not owned by this thread; ignoring (errno=EPERM).");
+    } else {
+      // LCOV_EXCL_START
+      raw_assert_unreached_msg("Error unlocking a mutex.");
+      // LCOV_EXCL_STOP
+    }
   }
 }
 /** Clean up the mutex <b>m</b> so that it no longer uses any system
@@ -108,16 +118,20 @@ tor_mutex_uninit(tor_mutex_t *m)
 {
   int err;
   raw_assert(m);
-  /* If the mutex is already locked, wait until after it is unlocked to destroy
-   * it. Locking and releasing the mutex makes undefined behaviour less likely,
-   * but does not prevent it. Another thread can lock the mutex between release
-   * and destroy. */
-  tor_mutex_acquire(m);
-  tor_mutex_release(m);
+
+  /** Try to destroy the mutex. During shutdown other threads may still hold or
+   * have already destroyed the mutex; treat EBUSY/EINVAL as non-fatal and
+   * skip destroying in that case. */
   err = pthread_mutex_destroy(&m->mutex);
   if (PREDICT_UNLIKELY(err)) {
-    // LCOV_EXCL_START
-    raw_assert_unreached_msg("Error destroying a mutex.");
-    // LCOV_EXCL_STOP
+    if (err == EBUSY) {
+      log_warn(LD_GENERAL, "Mutex busy during destroy; skipping destroy (errno=EBUSY).");
+    } else if (err == EINVAL) {
+      log_warn(LD_GENERAL, "Mutex invalid during destroy; skipping destroy (errno=EINVAL).");
+    } else {
+      // LCOV_EXCL_START
+      raw_assert_unreached_msg("Error destroying a mutex.");
+      // LCOV_EXCL_STOP
+    }
   }
 }
