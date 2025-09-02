@@ -1,0 +1,3 @@
+  o Minor bugfixes (bridges, IPv6):
+    - Make bridge connections respect ClientUseIPv6, since it now has to be
+      explicitly opted out of. Fixes bug 41115; bugfix on 0.2.4.4-alpha.
