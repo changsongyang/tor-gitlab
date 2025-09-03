@@ -1,0 +1,4 @@
+  o Minor features (ipv6):
+    - Try to connect to fallback directory servers over both available address
+      families. This allows bootstrapping on IPv6-only networks without any
+      special settings. Closes ticket 40913.

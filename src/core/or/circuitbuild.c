@@ -112,7 +112,19 @@ channel_connect_for_circuit,(const extend_info_t *ei))
   const ed25519_public_key_t *ed_id = &ei->ed_identity;
 
   chan = channel_connect(&orport->addr, orport->port, id_digest, ed_id);
-  if (chan) command_setup_channel(chan);
+  if (!chan && extend_info_is_dual_stack(ei)) {
+    /* Maybe we lack IPv4/IPv6 connectivity, try the other one. */
+    sa_family_t af = tor_addr_family(&orport->addr);
+    orport = extend_info_get_orport(ei, af == AF_INET ? AF_INET6 : AF_INET);
+    if (BUG(!orport)) {
+      return NULL;
+    }
+    log_info(LD_CIRC, "Connection over IPv%d failed, trying IPv%d.",
+             af == AF_INET ? 4 : 6, af == AF_INET ? 6 : 4);
+    chan = channel_connect(&orport->addr, orport->port, id_digest, ed_id);
+  }
+  if (chan)
+    command_setup_channel(chan);
 
   return chan;
 }

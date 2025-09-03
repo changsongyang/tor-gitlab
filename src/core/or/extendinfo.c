@@ -350,3 +350,20 @@ extend_info_any_orport_addr_is_internal(const extend_info_t *ei)
   }
   return false;
 }
+
+bool
+extend_info_is_dual_stack(const extend_info_t *ei)
+{
+  int v4 = 0, v6 = 0;
+  for (int i = 0; i < EXTEND_INFO_MAX_ADDRS; ++i) {
+    if (tor_addr_is_unspec(&ei->orports[i].addr))
+      continue;
+    if (tor_addr_family(&ei->orports[i].addr) == AF_INET)
+      v4 = 1;
+    if (tor_addr_family(&ei->orports[i].addr) == AF_INET6)
+      v6 = 1;
+    if (v4 && v6)
+      return true;
+  }
+  return false;
+}

@@ -55,6 +55,7 @@
 #include "feature/hs/hs_metrics.h"
 #include "feature/hs/hs_stats.h"
 #include "feature/nodelist/describe.h"
+#include "feature/nodelist/dirlist.h"
 #include "feature/nodelist/networkstatus.h"
 #include "feature/nodelist/nodelist.h"
 #include "feature/nodelist/routerlist.h"
@@ -68,6 +69,7 @@
 #include "core/or/conflux.h"
 
 #include "core/or/cpath_build_state_st.h"
+#include "feature/dirclient/dir_server_st.h"
 #include "feature/dircommon/dir_connection_st.h"
 #include "core/or/entry_connection_st.h"
 #include "core/or/extend_info_st.h"
@@ -2456,6 +2458,7 @@ circuit_get_open_circ_or_launch(entry_connection_t *conn,
           if (want_onehop && conn->chosen_exit_name[0] == '$') {
             /* We're asking for a one-hop circuit to a router that
              * we don't have a routerinfo about. Make up an extend_info. */
+            // TODO break off into its own function
             /* XXX prop220: we need to make chosen_exit_name able to
              * encode both key formats. This is not absolutely critical
              * since this is just for one-hop circuits, but we should
@@ -2463,6 +2466,7 @@ circuit_get_open_circ_or_launch(entry_connection_t *conn,
             char digest[DIGEST_LEN];
             char *hexdigest = conn->chosen_exit_name+1;
             tor_addr_t addr;
+            uint32_t port = conn->socks_request->port;
             if (strlen(hexdigest) < HEX_DIGEST_LEN ||
                 base16_decode(digest,DIGEST_LEN,
                               hexdigest,HEX_DIGEST_LEN) != DIGEST_LEN) {
@@ -2479,9 +2483,27 @@ circuit_get_open_circ_or_launch(entry_connection_t *conn,
                                           digest,
                                           NULL, /* Ed25519 ID */
                                           NULL, NULL, /* onion keys */
-                                          &addr, conn->socks_request->port,
+                                          &addr, port,
                                           NULL,
                                           false);
+            /* Are we trying to connect to a fallback directory server? If so,
+             * try finding its alternate address too, in case the main one is
+             * on an address family we don't support. */
+            dir_server_t *ds = router_get_fallback_dirserver_by_digest(digest);
+            if (ds) {
+                if (tor_addr_eq(&addr, &ds->ipv4_addr) &&
+                    port == ds->ipv4_orport) {
+                  extend_info_add_orport(extend_info,
+                                         &ds->ipv6_addr, ds->ipv6_orport);
+                } else if (tor_addr_eq(&addr, &ds->ipv6_addr) &&
+                           port == ds->ipv6_orport) {
+                  extend_info_add_orport(extend_info,
+                                         &ds->ipv4_addr, ds->ipv4_orport);
+                } else {
+                  /* If you're not connecting to either of the known addreses,
+                   * we won't mess with them. */
+                }
+            }
           } else { /* ! (want_onehop && conn->chosen_exit_name[0] == '$') */
             /* We will need an onion key for the router, and we
              * don't have one. Refuse or relax requirements. */

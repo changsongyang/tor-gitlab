@@ -40,5 +40,6 @@ const tor_addr_port_t *extend_info_get_orport(const extend_info_t *ei,
                                               int family);
 const tor_addr_port_t *extend_info_pick_orport(const extend_info_t *ei);
 bool extend_info_any_orport_addr_is_internal(const extend_info_t *ei);
+bool extend_info_is_dual_stack(const extend_info_t *ei);
 
 #endif /* !defined(TOR_CORE_OR_EXTENDINFO_H) */
