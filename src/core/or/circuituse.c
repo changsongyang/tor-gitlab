@@ -55,6 +55,7 @@
 #include "feature/hs/hs_metrics.h"
 #include "feature/hs/hs_stats.h"
 #include "feature/nodelist/describe.h"
+#include "feature/nodelist/dirlist.h"
 #include "feature/nodelist/networkstatus.h"
 #include "feature/nodelist/nodelist.h"
 #include "feature/nodelist/routerlist.h"
@@ -68,6 +69,7 @@
 #include "core/or/conflux.h"
 
 #include "core/or/cpath_build_state_st.h"
+#include "feature/dirclient/dir_server_st.h"
 #include "feature/dircommon/dir_connection_st.h"
 #include "core/or/entry_connection_st.h"
 #include "core/or/extend_info_st.h"
@@ -2229,6 +2231,48 @@ circuit_reset_failure_count(int timeout)
   n_circuit_failures = 0;
 }
 
+static extend_info_t *
+fake_extend_info(const entry_connection_t *conn)
+{
+  char *hexdigest = conn->chosen_exit_name+1;
+  char digest[DIGEST_LEN];
+  tor_addr_t addr;
+  uint32_t port = conn->socks_request->port;
+  extend_info_t *ei;
+
+  if (strlen(hexdigest) < HEX_DIGEST_LEN ||
+      base16_decode(digest, DIGEST_LEN,
+                    hexdigest, HEX_DIGEST_LEN) != DIGEST_LEN) {
+    log_info(LD_DIR, "Broken exit digest on tunnel conn. Closing.");
+    return NULL;
+  }
+  if (tor_addr_parse(&addr, conn->socks_request->address) < 0) {
+    log_info(LD_DIR, "Broken address %s on tunnel conn. Closing.",
+             escaped_safe_str_client(conn->socks_request->address));
+    return NULL;
+  }
+
+  ei = extend_info_new(conn->chosen_exit_name+1,
+                       digest, NULL, NULL, NULL, /* keys */
+                       &addr, port, NULL, false);
+
+  /* Are we trying to connect to a fallback directory server? If so,
+   * try finding its alternate address too, in case the main one is
+   * on an address family we don't support. */
+  dir_server_t *ds = router_get_fallback_dirserver_by_digest(digest);
+  if (ds) {
+    if (tor_addr_eq(&addr, &ds->ipv4_addr) && port == ds->ipv4_orport) {
+      extend_info_add_orport(ei, &ds->ipv6_addr, ds->ipv6_orport);
+    } else if (tor_addr_eq(&addr, &ds->ipv6_addr) && port == ds->ipv6_orport) {
+      extend_info_add_orport(ei, &ds->ipv4_addr, ds->ipv4_orport);
+    } else {
+      /* Not connecting to any of the known addresses, leave this alone. */
+    }
+  }
+
+  return ei;
+}
+
 /** Find an open circ that we're happy to use for <b>conn</b> and return 1. If
  * there isn't one, and there isn't one on the way, launch one and return
  * 0. If it will never work, return -1.
@@ -2456,32 +2500,10 @@ circuit_get_open_circ_or_launch(entry_connection_t *conn,
           if (want_onehop && conn->chosen_exit_name[0] == '$') {
             /* We're asking for a one-hop circuit to a router that
              * we don't have a routerinfo about. Make up an extend_info. */
-            /* XXX prop220: we need to make chosen_exit_name able to
-             * encode both key formats. This is not absolutely critical
-             * since this is just for one-hop circuits, but we should
-             * still get it done */
-            char digest[DIGEST_LEN];
-            char *hexdigest = conn->chosen_exit_name+1;
-            tor_addr_t addr;
-            if (strlen(hexdigest) < HEX_DIGEST_LEN ||
-                base16_decode(digest,DIGEST_LEN,
-                              hexdigest,HEX_DIGEST_LEN) != DIGEST_LEN) {
-              log_info(LD_DIR, "Broken exit digest on tunnel conn. Closing.");
+            extend_info = fake_extend_info(conn);
+            if (extend_info == NULL) {
               return -1;
             }
-            if (tor_addr_parse(&addr, conn->socks_request->address) < 0) {
-              log_info(LD_DIR, "Broken address %s on tunnel conn. Closing.",
-                       escaped_safe_str_client(conn->socks_request->address));
-              return -1;
-            }
-            /* XXXX prop220 add a workaround for ed25519 ID below*/
-            extend_info = extend_info_new(conn->chosen_exit_name+1,
-                                          digest,
-                                          NULL, /* Ed25519 ID */
-                                          NULL, NULL, /* onion keys */
-                                          &addr, conn->socks_request->port,
-                                          NULL,
-                                          false);
           } else { /* ! (want_onehop && conn->chosen_exit_name[0] == '$') */
             /* We will need an onion key for the router, and we
              * don't have one. Refuse or relax requirements. */
