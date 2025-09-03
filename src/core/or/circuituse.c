@@ -2234,10 +2234,6 @@ circuit_reset_failure_count(int timeout)
 static extend_info_t *
 fake_extend_info(const entry_connection_t *conn)
 {
-  /* XXX prop220: we need to make chosen_exit_name able to
-   * encode both key formats. This is not absolutely critical
-   * since this is just for one-hop circuits, but we should
-   * still get it done */
   char *hexdigest = conn->chosen_exit_name+1;
   char digest[DIGEST_LEN];
   tor_addr_t addr;
@@ -2256,7 +2252,6 @@ fake_extend_info(const entry_connection_t *conn)
     return NULL;
   }
 
-  /* XXXX prop220 add a workaround for ed25519 ID below*/
   ei = extend_info_new(conn->chosen_exit_name+1,
                        digest, NULL, NULL, NULL, /* keys */
                        &addr, port, NULL, false);
