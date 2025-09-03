@@ -20,7 +20,10 @@
 #include "core/or/circuitbuild.h"
 #include "core/or/circuitlist.h"
 #include "core/or/circuituse.h"
+#include "core/or/connection_or.h"
+#include "core/or/extendinfo.h"
 #include "core/or/onion.h"
+#include "core/or/scheduler.h"
 
 #include "core/or/cell_st.h"
 #include "core/or/cpath_build_state_st.h"
@@ -1939,6 +1942,105 @@ test_cpath_build_state_to_crn_ipv6_extend_flag(void *arg)
   teardown_capture_of_logs();
 }
 
+static int mock_or_connect_calls = 0;
+static or_connection_t *
+mock_connection_or_connect(const tor_addr_t *_addr, uint16_t port,
+                           const char *id_digest,
+                           const ed25519_public_key_t *ed_id,
+                           channel_tls_t *chan)
+{
+  (void)_addr; (void)port; (void)id_digest; (void)ed_id; (void)chan;
+  mock_or_connect_calls++;
+  return NULL;
+}
+
+static void
+mock_scheduler_release_channel(channel_t *ch)
+{
+  (void)ch;
+}
+
+static void
+test_channel_connect_for_circuit_fallback(void *arg)
+{
+  extend_info_t *ei4  = NULL; /* IPv4 only */
+  extend_info_t *ei6  = NULL; /* IPv6 only */
+  extend_info_t *ei46 = NULL; /* dual-stack */
+  tor_addr_t addr_v4, addr_v6;
+  uint32_t port = 12345;
+  //char digest[DIGEST_LEN] = {0};
+
+  (void)arg;
+
+  tor_addr_parse(&addr_v4, PUBLIC_IPV4);
+  tor_addr_parse(&addr_v6, PUBLIC_IPV6);
+
+  /* Make connections always fail, to trigger the fallback. */
+  MOCK(connection_or_connect, mock_connection_or_connect);
+
+  MOCK(scheduler_release_channel, mock_scheduler_release_channel);
+
+  MOCK(get_options, mock_get_options);
+  mocked_options = options_new();
+  options_init(mocked_options);
+
+  /* Prepare extend_infos. */
+  ei4 = extend_info_new("Test", NULL, NULL, NULL, NULL, /* nickname, keys */
+                        &addr_v4, port, NULL, 0);
+  ei6 = extend_info_new("Test", NULL, NULL, NULL, NULL, /* nickname, keys */
+                        &addr_v6, port, NULL, 0);
+  ei46 = extend_info_new("Test", NULL, NULL, NULL, NULL, /* nickname, keys */
+                         &addr_v4, port, NULL, 0);
+  extend_info_add_orport(ei46, &addr_v6, port);
+
+  /* By default both IPv4 and IPv6 is enabled. Thus, we should fallback when
+   * possible. */
+  mock_or_connect_calls = 0;
+  channel_connect_for_circuit(ei4);
+  tt_int_op(mock_or_connect_calls, OP_EQ, 1);
+
+  mock_or_connect_calls = 0;
+  channel_connect_for_circuit(ei6);
+  tt_int_op(mock_or_connect_calls, OP_EQ, 1);
+
+  mock_or_connect_calls = 0;
+  channel_connect_for_circuit(ei46);
+  tt_int_op(mock_or_connect_calls, OP_EQ, 2);
+
+  /* This is where it gets weird - usually checks for allowed IP versions are
+   * done higher up the stack, and since this code originated as a bugfix on
+   * a maint branch I don't want to change that behavior.
+   * Thus, we always connect to the first address in the extendinfo, and only
+   * perform the reachability check on the fallback.
+   * I'll probably fix this in my 0.4.9 branch (see tor!921, tor!786).
+   *   ~dzwdz */
+  mocked_options->ClientUseIPv6 = 0;
+
+  mock_or_connect_calls = 0;
+  channel_connect_for_circuit(ei4);
+  tt_int_op(mock_or_connect_calls, OP_EQ, 1);
+
+  mock_or_connect_calls = 0;
+  channel_connect_for_circuit(ei6);
+  tt_int_op(mock_or_connect_calls, OP_EQ, 1); /* AF restriction ignored! */
+
+  mock_or_connect_calls = 0;
+  channel_connect_for_circuit(ei46);
+  tt_int_op(mock_or_connect_calls, OP_EQ, 1); /* didn't fallback */
+
+ done:
+  UNMOCK(connection_or_connect);
+  UNMOCK(scheduler_release_channel);
+
+  UNMOCK(get_options);
+  or_options_free(mocked_options);
+  mocked_options = NULL;
+
+  extend_info_free(ei4);
+  extend_info_free(ei6);
+  extend_info_free(ei46);
+}
+
 #define TEST(name, flags, setup, cleanup) \
   { #name, test_ ## name, flags, setup, cleanup }
 
@@ -1983,6 +2085,8 @@ struct testcase_t circuitbuild_tests[] = {
   TEST_CIRCUIT(send_next_onion_skin, TT_FORK),
   TEST_CPATH(build_state_to_crn_flags, 0),
   TEST_CPATH(build_state_to_crn_ipv6_extend_flag, TT_FORK),
+
+  TEST(channel_connect_for_circuit_fallback, 0, NULL, NULL),
 
   END_OF_TESTCASES
 };
