@@ -119,9 +119,14 @@ channel_connect_for_circuit,(const extend_info_t *ei))
     if (BUG(!orport)) {
       return NULL;
     }
-    log_info(LD_CIRC, "Connection over IPv%d failed, trying IPv%d.",
-             af == AF_INET ? 4 : 6, af == AF_INET ? 6 : 4);
-    chan = channel_connect(&orport->addr, orport->port, id_digest, ed_id);
+    if (reachable_addr_allows_addr(&orport->addr, orport->port,
+                                   FIREWALL_OR_CONNECTION, 0, 0)) {
+      log_info(LD_CIRC, "Connection over IPv%d failed, trying IPv%d.",
+               af == AF_INET ? 4 : 6, af == AF_INET ? 6 : 4);
+      chan = channel_connect(&orport->addr, orport->port, id_digest, ed_id);
+    } else {
+      log_debug(LD_CIRC, "Not trying alternate address because of firewall");
+    }
   }
   if (chan)
     command_setup_channel(chan);
